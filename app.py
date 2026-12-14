@@ -4,7 +4,14 @@ import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import confusion_matrix
+from sklearn.model_selection import cross_validate, train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 st.set_page_config(page_title="Heart Disease Analyzer", page_icon="❤️", layout="wide")
 DATA = Path(__file__).parent / "heart.csv"
@@ -18,10 +25,36 @@ def load_data():
     return df
 
 
+def build_models(X):
+    text = [c for c in X.columns if not pd.api.types.is_numeric_dtype(X[c])]
+    nums = [c for c in X.columns if c not in text]
+    prep = ColumnTransformer([
+        ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), nums),
+        ("cat", OneHotEncoder(handle_unknown="ignore"), text)])
+    return {
+        "Logistic Regression": make_pipeline(prep, LogisticRegression(max_iter=1000)),
+        "Random Forest": make_pipeline(prep, RandomForestClassifier(
+            n_estimators=200, max_depth=7, random_state=42))}
+
+
 @st.cache_resource
 def train():
-    b = joblib.load(Path(__file__).parent / "heart_models.joblib")
-    return b["models"], b["scores"], b["X_test"], b["y_test"]
+    try:
+        b = joblib.load(Path(__file__).parent / "heart_models.joblib")
+        return b["models"], b["scores"], b["X_test"], b["y_test"]
+    except Exception:
+        pass  # missing or incompatible model file, so train again
+    df = load_data()
+    X, y = df.drop(columns=TARGET), df[TARGET]
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, stratify=y, random_state=42)
+    models, scores = build_models(X), {}
+    metrics = ["accuracy", "precision", "recall", "f1", "roc_auc"]
+    for name, m in models.items():
+        cv = cross_validate(m, X_train, y_train, cv=5, scoring=metrics)
+        scores[name] = {k: cv[f"test_{k}"].mean() for k in metrics}
+        m.fit(X_train, y_train)
+    return models, scores, X_test, y_test
 
 
 df = st.cache_data(load_data)()
